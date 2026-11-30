@@ -96,51 +96,6 @@
       "assets/reef.bin"
     ],
     [
-      "track/0.png",
-      "image/png",
-      "assets/track/0.png"
-    ],
-    [
-      "track/1.png",
-      "image/png",
-      "assets/track/1.png"
-    ],
-    [
-      "track/2.png",
-      "image/png",
-      "assets/track/2.png"
-    ],
-    [
-      "track/3.png",
-      "image/png",
-      "assets/track/3.png"
-    ],
-    [
-      "track/4.png",
-      "image/png",
-      "assets/track/4.png"
-    ],
-    [
-      "track/5.png",
-      "image/png",
-      "assets/track/5.png"
-    ],
-    [
-      "track/6.png",
-      "image/png",
-      "assets/track/6.png"
-    ],
-    [
-      "track/7.png",
-      "image/png",
-      "assets/track/7.png"
-    ],
-    [
-      "track/frames.json",
-      "gz",
-      "assets/track/frames.json"
-    ],
-    [
       "@modules",
       "gz",
       null
@@ -156,6 +111,8 @@
     "wave-clock.js",
     "spray-gl.js",
     "coast.js",
-    "wake.js"
+    "wake.js",
+    "course.js",
+    "course-mesh.js"
   ]
 }

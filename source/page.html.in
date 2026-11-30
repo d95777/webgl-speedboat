@@ -37,7 +37,7 @@ THE SOFTWARE.
 -->
 </head>
 <body><main>
-  <div id="stage"><canvas id="sea" width="960" height="540"></canvas><canvas id="marks" width="960" height="540"></canvas><div id="tag">WebGL + GLSL</div><div id="prizes"></div><div id="status" role="status">正在生成海面并载入海港…</div></div>
+  <div id="stage"><canvas id="sea" width="960" height="540"></canvas><div id="tag">WebGL + GLSL</div><div id="prizes"></div><div id="status" role="status">正在生成海面并载入海港…</div></div>
   <nav id="demoControls" hidden aria-label="预览控制"><button id="play" disabled>暂停</button><button id="final" disabled>看最终宝箱</button><input id="seek" aria-label="播放进度" type="range" min="0" max="299" value="0" disabled><output id="time">0.0 / 10s</output><button id="sound" disabled>开启声音</button></nav>
   <nav id="controls" aria-label="驾驶控制">
 <button data-key="ArrowLeft" disabled>← 向左</button><button data-key="ArrowUp" disabled>↑ 油门</button><button data-key="ArrowRight" disabled>向右 →</button>
@@ -46,8 +46,8 @@ THE SOFTWARE.
   const keys=new Set(), history=new Float32Array(576), hz=30;
   const keyMap={KeyW:'ArrowUp',KeyA:'ArrowLeft',KeyD:'ArrowRight'};
   let epoch=0,waterTime=0;
-  let api,events,manual=true,progress=0,speed=0,lane=0,previous=0,finishAt=null;
-  let flags=new Set(),missed=new Set(),lap=0,messageUntil=0;
+  let api,course,sample,manual=true,progress=0,speed=0,lane=0,previous=0,finishAt=null;
+  let finishFrame=0,messageUntil=0;
   const el=id=>document.getElementById(id);
   function offset(base,i,frame){
     const behind=(frame-i+576)%576;
@@ -61,10 +61,9 @@ THE SOFTWARE.
     if(!v[0]&&!v[1])return p;
     return [p[0]+v[0],p[1]+v[1],p[2],p[3]];
   }
-  function allowReward(e){
-    if(!manual)return true;
-    if(e.v===500)return flags.size===3;
-    return !missed.has(e.n);
+  function racePose(frame,lateral){
+    const p=sample(frame);
+    return [p[0]-Math.sin(p[2])*lateral,p[1]+.65*Math.cos(p[2])*lateral,p[2],p[3]];
   }
   function status(s,now){
     el('race').textContent=s;
@@ -74,8 +73,8 @@ THE SOFTWARE.
     for(const button of document.querySelectorAll('[data-key]'))button.classList.toggle('pressed',keys.has(button.dataset.key));
   }
   function reset(){
-    epoch++;waterTime=0;api.setPlaying(false);keys.clear();keyState();history.fill(0);flags.clear();missed.clear();
-    progress=speed=lane=lap=0;finishAt=null;messageUntil=0;api.seek(0);
+    epoch++;waterTime=0;api.setPlaying(false);keys.clear();keyState();history.fill(0);course.reset();
+    progress=speed=lane=0;course.advance(sample(0),0);finishAt=null;messageUntil=0;api.seek(0,true);
     el('race').textContent='按住 ↑ 开船，← → 转向收旗';
   }
   function mode(drive){
@@ -90,7 +89,8 @@ THE SOFTWARE.
     if(manual){
       waterTime=(waterTime+dt*1.92)%19.2;
       if(finishAt!==null){
-        const n=Math.min(273,246+Math.floor((now-finishAt)*hz/1000));
+        course.now=now/1000;
+        const n=(finishFrame+Math.min(27,Math.floor((now-finishAt)*hz/1000)))%300;
         if(n!==api.frame)api.seek(n);
       }else{
         const target=keys.has('ArrowUp')?1:0;
@@ -99,31 +99,31 @@ THE SOFTWARE.
         const steer=Number(keys.has('ArrowRight'))-Number(keys.has('ArrowLeft'));
         const before=progress,oldLane=lane;
         progress+=dt*hz*speed;
-        lane+=(steer*25-lane)*(1-Math.exp(-dt*4*speed));
+        lane+=(steer*65-lane)*(1-Math.exp(-dt*4*speed));
         const first=Math.round(before*576/300),last=Math.round(progress*576/300);
         for(let j=first+1;j<=last;j++)history[j%576]=oldLane+(lane-oldLane)*(j-first)/(last-first);
-        if(Math.floor(progress/300)>lap){lap++;missed.clear();}
-        const n=Math.floor(progress)%300;
-        for(const e of events){
-          const absolute=lap*300+e.n;
-          if(before>=absolute||progress<absolute)continue;
-          if(e.v===500&&flags.size===3){
-            finishAt=now;el('race').textContent='三面旗收齐 · 完赛！';break;
-          }
-          if(e.v>50&&e.v<500){
-            if(Math.abs(lane)<18){flags.add(e.n);status('收到旗子 · '+flags.size+' / 3',now);}
-            else if(!flags.has(e.n)){missed.add(e.n);status('擦过旗子，下一圈可以补收',now);}
-          }
+        const n=Math.floor(progress)%300, lastHit=course.last;
+        // Follow the same sampled centerline and lateral displacement used by the renderer.
+        for(let step=Math.floor(before)+1;step<Math.floor(progress);step++){
+          const u=(step-before)/(progress-before);
+          course.advance(racePose(step%300,oldLane+(lane-oldLane)*u),now/1000-dt*(1-u));
         }
-        if(n!==api.frame)api.seek(finishAt===null?n:246);
-        if(progress>0&&finishAt===null&&now>messageUntil)
-          el('race').textContent=flags.size===3?'旗子已收齐 · 驶向终点':'已收旗 '+flags.size+' / 3';
+        course.advance(racePose(n,lane),now/1000);
+        const count=course.hits.slice(1,4).filter(t=>t!==null).length;
+        if(course.hits[4]!==null){
+          finishAt=now;finishFrame=n;el('race').textContent='三面旗收齐 · 完赛！';
+        }else if(course.last!==lastHit){
+          status(course.last===0?'过门成功 · 绿灯亮起':'收到旗子 · '+count+' / 3',now);
+        }else if(progress>0 && now>messageUntil){
+          el('race').textContent=course.hits[0]===null?'驶过红黄浮标之间':count===3?'旗子已收齐 · 驶向终点':'已收旗 '+count+' / 3';
+        }
+        if(n!==api.frame)api.seek(n);
       }
     }
     requestAnimationFrame(tick);
   }
-  function start(preview,motion){
-    api=preview;events=motion.events;
+  function start(preview,race,routeSample){
+    api=preview;course=race;sample=routeSample;
     for(const b of el('controls').querySelectorAll('button'))b.disabled=false;
     el('restart').onclick=reset;el('mode').onclick=()=>mode(!manual);
     for(const button of document.querySelectorAll('[data-key]')){
@@ -139,7 +139,7 @@ THE SOFTWARE.
     window.addEventListener('blur',()=>{keys.clear();keyState();});
     mode(true);previous=performance.now();requestAnimationFrame(tick);
   }
-  return {pose,allowReward,start,get epoch(){return epoch;},get manual(){return manual;},get thrust(){return manual?(finishAt===null?speed:Math.max(0,1-(performance.now()-finishAt)/900)):1;},get waterTime(){return waterTime;},get lane(){return lane;}};
+  return {pose,start,get epoch(){return epoch;},get manual(){return manual;},get thrust(){return manual?(finishAt===null?speed:Math.max(0,1-(performance.now()-finishAt)/900)):1;},get waterTime(){return waterTime;},get lane(){return lane;}};
 })();
 
 (async function(){

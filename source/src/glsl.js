@@ -1,3 +1,4 @@
+import {coursePass} from 'boat/course-mesh.js';
 import {createShore} from 'boat/shore.js';import {createWake} from 'boat/wake.js';
 import {harborPose} from 'boat/bay.js';
 import {coastalTextures,contactTrack,imageAsset} from 'boat/coast.js';
@@ -444,7 +445,7 @@ void main(){
   if(boat.y>236.){mark(col,upright(vec2(467.,236.),1.1+markHeave));racer(col,p);}else{racer(col,p);mark(col,upright(vec2(467.,236.),1.1+markHeave));}
   color=vec4(col,1.);
 }`;
-export async function create(canvas,route,pose){
+export async function create(canvas,route,pose,course){
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});
   if(!gl)throw Error('WebGL 2 unavailable');
   function compile(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
@@ -478,6 +479,7 @@ export async function create(canvas,route,pose){
     const loc=gl.getAttribLocation(prog,n);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,3,gl.FLOAT,false,24,offset);
   }
   const shore=createShore(await (await localFetch('reef.bin')).arrayBuffer()),wake=createWake(shore);
+  const drawCourse=coursePass(gl,compile,course);
   const spray=sprayPass(gl,compile,canvas,wake);
   function liveTexture(unit,name,width,height,data){
     gl.useProgram(prog);gl.activeTexture(gl.TEXTURE0+unit);
@@ -512,12 +514,12 @@ export async function create(canvas,route,pose){
     const upCam=[-across[2]*gaze[1],across[2]*gaze[0]-across[0]*gaze[2],across[0]*gaze[1]];
     const camera={eye,gaze,across,upCam};
     gl.useProgram(prog);for(const [key,v] of Object.entries(camera))gl.uniform3fv(uniform(key),v);
-    gl.uniform1f(uniform('hullLevel'),1.18+waveHeight(p[0],p[1],t));gl.useProgram(prog);gl.bindVertexArray(vao);gl.uniform1f(u.markHeave,Math.max(-2.8,Math.min(2.8,wake.height(467,236/.65)*.7))); gl.uniform1f(uniform('lean'),Math.max(-.31,Math.min(.31,(wake.height(475,236/.65)-wake.height(459,236/.65))*.055)));gl.uniform1f(u.tm,t);gl.uniform4f(u.boat,p[0],p[1],p[2],p[3]);gl.uniform2f(u.forward,Math.cos(p[2]),Math.sin(p[2]));
+    const level=1.18+waveHeight(p[0],p[1],t);gl.uniform1f(uniform('hullLevel'),level);gl.useProgram(prog);gl.bindVertexArray(vao);gl.uniform1f(u.markHeave,Math.max(-2.8,Math.min(2.8,wake.height(467,236/.65)*.7))); gl.uniform1f(uniform('lean'),Math.max(-.31,Math.min(.31,(wake.height(475,236/.65)-wake.height(459,236/.65))*.055)));gl.uniform1f(u.tm,t);gl.uniform4f(u.boat,p[0],p[1],p[2],p[3]);gl.uniform2f(u.forward,Math.cos(p[2]),Math.sin(p[2]));
     const mark=harborPose(t);gl.uniform4f(u.sailData,mark.x,mark.sailY,mark.sail,mark.heading);gl.uniform2f(u.sparData,mark.flag,mark.buoyY);
     
     gl.uniform1i(uniform('rockPass'),0);
     gl.clear(gl.DEPTH_BUFFER_BIT);gl.drawArrays(gl.TRIANGLES,0,3);
     gl.uniform1i(uniform('rockPass'),1);gl.bindVertexArray(stoneVao);gl.enable(gl.DEPTH_TEST);
-    gl.drawArrays(gl.TRIANGLES,0,vertices.length/6);gl.disable(gl.DEPTH_TEST);spray(f,camera);
+    gl.drawArrays(gl.TRIANGLES,0,vertices.length/6);drawCourse(camera,p,level,t,waveHeight);gl.disable(gl.DEPTH_TEST);spray(f,camera);
   }};
 }
