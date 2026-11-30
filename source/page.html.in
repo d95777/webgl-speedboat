@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>快艇绕标 · WebGL + GLSL</title><link rel="icon" href="data:,">
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#102029;color:#fff1d7;font:16px "Microsoft YaHei",sans-serif}
+    main{width:min(100%,1200px,calc((100vh - 83px)*16/9));min-width:min(100%,320px)}
+    #stage{position:relative;aspect-ratio:16/9;overflow:hidden;background:#18343e}canvas,.prize{position:absolute;inset:0;width:100%;height:100%;display:block}
+    #sea{transform:scale(1.07)}.prize[hidden],#status[hidden]{display:none}
+    #status{position:absolute;inset:0;display:grid;place-items:center;padding:2em;background:#142a34e8;text-align:center}
+    #tag{position:absolute;inset:auto 0 0;height:14.45%;display:flex;align-items:center;padding-left:2.4%;background:linear-gradient(transparent,rgba(9,30,41,.42));font:bold clamp(13px,2.45vw,36px) Arial,sans-serif;color:#fff7e9}
+    nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 4px}button{border:1px solid #55717a;border-radius:4px;padding:6px 11px;background:#243e46;color:#fff3db;cursor:pointer;font:inherit}button:hover{background:#325862}
+    input{flex:1;min-width:70px;accent-color:#ffd57e}output{font:14px monospace;min-width:5.2em;text-align:right}
+  nav[hidden],button[hidden]{display:none}nav{gap:6px}#controls{padding:8px 4px}#controls button{touch-action:none;user-select:none}#controls .pressed{background:#84592c}#race{flex:1;font-size:14px}#mode{margin-left:auto}nav button{font-size:14px}</style>
+<!--The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+</head>
+<body><main>
+  <div id="stage"><canvas id="sea" width="960" height="540"></canvas><canvas id="marks" width="960" height="540"></canvas><div id="tag">WebGL + GLSL</div><div id="prizes"></div><div id="status" role="status">正在生成海面并载入海港…</div></div>
+  <nav id="demoControls" hidden aria-label="预览控制"><button id="play" disabled>暂停</button><button id="final" disabled>看最终宝箱</button><input id="seek" aria-label="播放进度" type="range" min="0" max="299" value="0" disabled><output id="time">0.0 / 10s</output><button id="sound" disabled>开启声音</button></nav>
+  <nav id="controls" aria-label="驾驶控制">
+<button data-key="ArrowLeft" disabled>← 向左</button><button data-key="ArrowUp" disabled>↑ 油门</button><button data-key="ArrowRight" disabled>向右 →</button>
+<button id="restart" disabled>重开</button><span id="race" role="status">正在加载</span><button id="mode" disabled>航线演示</button></nav><audio id="audio"  preload="none" loop></audio>
+</main><script type="application/octet-stream" id="packed">__PACKED_BYTES__</script><script>window.helm=(()=>{
+  const keys=new Set(), history=new Float32Array(576), hz=30;
+  const keyMap={KeyW:'ArrowUp',KeyA:'ArrowLeft',KeyD:'ArrowRight'};
+  let epoch=0,waterTime=0;
+  let api,events,manual=true,progress=0,speed=0,lane=0,previous=0,finishAt=null;
+  let flags=new Set(),missed=new Set(),lap=0,messageUntil=0;
+  const el=id=>document.getElementById(id);
+  function offset(base,i,frame){
+    const behind=(frame-i+576)%576;
+    const distance=manual?(behind===0?lane:history[(i%576+576)%576]):0;
+    if(!distance)return [0,0];
+    const p=base(i);
+    return [-Math.sin(p[2])*distance,.65*Math.cos(p[2])*distance];
+  }
+  function pose(base,i,f){
+    const p=base(i),v=offset(base,i,f);
+    if(!v[0]&&!v[1])return p;
+    return [p[0]+v[0],p[1]+v[1],p[2],p[3]];
+  }
+  function allowReward(e){
+    if(!manual)return true;
+    if(e.v===500)return flags.size===3;
+    return !missed.has(e.n);
+  }
+  function status(s,now){
+    el('race').textContent=s;
+    messageUntil=now+800;
+  }
+  function keyState(){
+    for(const button of document.querySelectorAll('[data-key]'))button.classList.toggle('pressed',keys.has(button.dataset.key));
+  }
+  function reset(){
+    epoch++;waterTime=0;api.setPlaying(false);keys.clear();keyState();history.fill(0);flags.clear();missed.clear();
+    progress=speed=lane=lap=0;finishAt=null;messageUntil=0;api.seek(0);
+    el('race').textContent='按住 ↑ 开船，← → 转向收旗';
+  }
+  function mode(drive){
+    manual=drive;reset();el('demoControls').hidden=drive;
+    el('mode').textContent=drive?'航线演示':'自己开船';
+    for(const b of [...document.querySelectorAll('[data-key]'),el('restart')])b.hidden=!drive;
+    el('race').hidden=!drive;
+    if(!drive)api.setPlaying(true);
+  }
+  function tick(now){
+    const dt=Math.min(.09,Math.max(0,(now-previous)/1000));previous=now;
+    if(manual){
+      waterTime=(waterTime+dt*1.92)%19.2;
+      if(finishAt!==null){
+        const n=Math.min(273,246+Math.floor((now-finishAt)*hz/1000));
+        if(n!==api.frame)api.seek(n);
+      }else{
+        const target=keys.has('ArrowUp')?1:0;
+        speed+=(target-speed)*(1-Math.exp(-dt*(target?4:3.6)));
+        if(!target&&speed<.01)speed=0;
+        const steer=Number(keys.has('ArrowRight'))-Number(keys.has('ArrowLeft'));
+        const before=progress,oldLane=lane;
+        progress+=dt*hz*speed;
+        lane+=(steer*25-lane)*(1-Math.exp(-dt*4*speed));
+        const first=Math.round(before*576/300),last=Math.round(progress*576/300);
+        for(let j=first+1;j<=last;j++)history[j%576]=oldLane+(lane-oldLane)*(j-first)/(last-first);
+        if(Math.floor(progress/300)>lap){lap++;missed.clear();}
+        const n=Math.floor(progress)%300;
+        for(const e of events){
+          const absolute=lap*300+e.n;
+          if(before>=absolute||progress<absolute)continue;
+          if(e.v===500&&flags.size===3){
+            finishAt=now;el('race').textContent='三面旗收齐 · 完赛！';break;
+          }
+          if(e.v>50&&e.v<500){
+            if(Math.abs(lane)<18){flags.add(e.n);status('收到旗子 · '+flags.size+' / 3',now);}
+            else if(!flags.has(e.n)){missed.add(e.n);status('擦过旗子，下一圈可以补收',now);}
+          }
+        }
+        if(n!==api.frame)api.seek(finishAt===null?n:246);
+        if(progress>0&&finishAt===null&&now>messageUntil)
+          el('race').textContent=flags.size===3?'旗子已收齐 · 驶向终点':'已收旗 '+flags.size+' / 3';
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  function start(preview,motion){
+    api=preview;events=motion.events;
+    for(const b of el('controls').querySelectorAll('button'))b.disabled=false;
+    el('restart').onclick=reset;el('mode').onclick=()=>mode(!manual);
+    for(const button of document.querySelectorAll('[data-key]')){
+      button.onpointerdown=e=>{e.preventDefault();button.setPointerCapture(e.pointerId);keys.add(button.dataset.key);keyState();};
+      button.onlostpointercapture=()=>{keys.delete(button.dataset.key);keyState();};
+    }
+    function keyboard(e,on){
+      const key=keyMap[e.code]||e.code;
+      if(!manual||!['ArrowUp','ArrowLeft','ArrowRight'].includes(key))return;
+      e.preventDefault();if(on)keys.add(key);else keys.delete(key);keyState();
+    }
+    window.addEventListener('keydown',e=>keyboard(e,true));window.addEventListener('keyup',e=>keyboard(e,false));
+    window.addEventListener('blur',()=>{keys.clear();keyState();});
+    mode(true);previous=performance.now();requestAnimationFrame(tick);
+  }
+  return {pose,allowReward,start,get epoch(){return epoch;},get manual(){return manual;},get thrust(){return manual?(finishAt===null?speed:Math.max(0,1-(performance.now()-finishAt)/900)):1;},get waterTime(){return waterTime;},get lane(){return lane;}};
+})();
+
+(async function(){
+  const packedNode=document.getElementById('packed');
+  let payload=packedNode.textContent;
+  packedNode.remove();
+  const index=__RESOURCE_INDEX__;
+  const alphabet="!#$%()*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}";
+  const digits=new Uint8Array(128);
+  for(let i=0;i<alphabet.length;i++) digits[alphabet.charCodeAt(i)]=i;
+  function bytes(name){
+    const [offset,size]=index[name];
+    const result=new Uint8Array(size);
+    for(let i=0,p=offset;i<size;i+=4,p+=5){
+      let word=0;
+      for(let k=0;k<5;k++) word=word*85+digits[payload.charCodeAt(p+k)];
+      result[i]=word>>>24;result[i+1]=word>>>16;result[i+2]=word>>>8;result[i+3]=word;
+    }
+    return result;
+  }
+  const urls=new Map();
+  function unzip(name){
+    const data=new Blob([bytes(name)]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(data);
+  }
+  window.localAsset=path=>{
+    const name=path.replace(/^\.\//,'');
+    if(!urls.has(name)){
+      const record=index[name];if(!record)throw Error('缺少内嵌资源 '+name);
+      urls.set(name,URL.createObjectURL(new Blob([bytes(name)],{type:record[2]})));
+    }
+    return urls.get(name);
+  };
+  window.localFetch=async path=>{
+    const name=path.replace(/^\.\//,'');
+    return index[name][2]==='gz'?unzip(name):fetch(window.localAsset(name));
+  };
+  const modules=await unzip('@modules').json();
+  const imports={};
+  for(const [name,source] of Object.entries(modules))imports['boat/'+name]=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+  const map=document.createElement('script');map.type='importmap';map.textContent=JSON.stringify({imports});document.head.append(map);
+  document.getElementById('audio').src=localAsset('mix.wav');
+  let oceanPromise;
+  async function restoreOcean(){
+    const [script,...buffers]=await Promise.all([
+      unzip('ocean/worker').text(),
+      ...[0,1,2].map(i=>unzip('ocean/coeff-'+i).arrayBuffer())
+    ]);
+    const url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
+    let worker;
+    try{
+      worker=new Worker(url);
+      const result=await new Promise((resolve,reject)=>{
+        worker.onmessage=e=>e.data.error?reject(Error(e.data.error)):resolve(e.data);
+        worker.onerror=e=>reject(Error(e.message));
+        worker.postMessage(buffers,buffers);
+      });
+      const images={};
+      for(const [name,data] of Object.entries(result)){
+        const canvas=document.createElement('canvas');
+        canvas.width=name==='wind-ripples.png'?1944:1176;
+        canvas.height=data.length/(4*canvas.width);
+        canvas.getContext('2d').putImageData(new ImageData(data,canvas.width,canvas.height),0,0);
+        images[name]=canvas;
+      }
+      return images;
+    }finally{if(worker)worker.terminate();URL.revokeObjectURL(url);}
+  }
+  window.oceanAtlases=()=>oceanPromise||(oceanPromise=restoreOcean());
+
+  await import('boat/preview.js');
+})().catch(error=>{document.getElementById('status').textContent='加载失败：'+error.message;console.error(error);});
+</script></body></html>

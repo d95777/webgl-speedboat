@@ -1,0 +1,5 @@
+快艇绕标 · 原生 WebGL 2 + GLSL
+
+运行：解压，在此目录执行 py rebuild.py，然后双击生成的 HTML。重打包只需要 Python 3，玩游戏只需要支持 WebGL 2 的浏览器。
+
+src/wake.js 计算快艇的船行波、气泡和喷溅。src/shore.js 计算近岸水位、礁石处的上冲退水、白沫和湿痕。src/glsl.js 包含船、海面、沙底折射、礁石和环境的绘制代码。src/ocean-worker.js 在打开时重建波浪和光纹。assets 中保留原岩石网格、海床、倒影和地形数据。page.html.in 包含播放与驾驶控制。
